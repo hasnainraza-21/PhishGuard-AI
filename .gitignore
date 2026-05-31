@@ -1,0 +1,13 @@
+node_modules/
+.venv/
+.venv-1/
+venv/
+backend/.venv/
+backend/.venv_py310/
+backend/venv/
+__pycache__/
+*.pyc
+*.joblib
+*.pkl
+*.safetensors
+.vscode/

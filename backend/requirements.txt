@@ -1,0 +1,681 @@
+mport { useState, useEffect, useRef } from "react";
+
+// ─── CONFIG ────────────────────────────────────────────────────────────────────
+const API_BASE = "http://localhost:8000"; // Change to your backend URL
+
+// ─── FEATURE CATEGORIES & DESCRIPTIONS ────────────────────────────────────────
+const FEATURE_META = {
+  URLLength: { cat: "URL Structure", desc: "Total URL character count", risk: (v) => v > 75 },
+  DomainLength: { cat: "URL Structure", desc: "Domain name length", risk: (v) => v > 30 },
+  IsDomainIP: { cat: "URL Structure", desc: "Is domain an IP address", risk: (v) => v === 1 },
+  TLD: { cat: "URL Structure", desc: "Top-level domain", risk: () => false },
+  TLDLength: { cat: "URL Structure", desc: "TLD character length", risk: (v) => v > 5 },
+  NoOfSubDomain: { cat: "URL Structure", desc: "Number of subdomains", risk: (v) => v > 2 },
+  URLSimilarityIndex: { cat: "URL Analysis", desc: "Domain character overlap in URL", risk: (v) => v < 0.3 },
+  CharContinuationRate: { cat: "URL Analysis", desc: "Max repeated char run ratio", risk: (v) => v > 0.1 },
+  TLDLegitimateProb: { cat: "URL Analysis", desc: "TLD legitimacy probability", risk: (v) => v < 0.4 },
+  URLCharProb: { cat: "URL Analysis", desc: "Character frequency score", risk: (v) => v < 0.05 },
+  HasObfuscation: { cat: "Obfuscation", desc: "URL encoding detected", risk: (v) => v === 1 },
+  NoOfObfuscatedChar: { cat: "Obfuscation", desc: "Count of %XX encoded chars", risk: (v) => v > 3 },
+  ObfuscationRatio: { cat: "Obfuscation", desc: "Ratio of obfuscated chars", risk: (v) => v > 0.05 },
+  NoOfLettersInURL: { cat: "Char Stats", desc: "Letter count in URL", risk: () => false },
+  LetterRatioInURL: { cat: "Char Stats", desc: "Ratio of letters", risk: (v) => v < 0.5 },
+  NoOfDegitsInURL: { cat: "Char Stats", desc: "Digit count in URL", risk: () => false },
+  DegitRatioInURL: { cat: "Char Stats", desc: "Ratio of digits in URL", risk: (v) => v > 0.3 },
+  NoOfEqualsInURL: { cat: "Special Chars", desc: "Count of '=' characters", risk: (v) => v > 3 },
+  NoOfQMarkInURL: { cat: "Special Chars", desc: "Count of '?' characters", risk: (v) => v > 1 },
+  NoOfAmpersandInURL: { cat: "Special Chars", desc: "Count of '&' characters", risk: (v) => v > 3 },
+  NoOfOtherSpecialCharsInURL: { cat: "Special Chars", desc: "Other special characters", risk: (v) => v > 5 },
+  SpacialCharRatioInURL: { cat: "Special Chars", desc: "Ratio of special chars", risk: (v) => v > 0.1 },
+  IsHTTPS: { cat: "Security", desc: "HTTPS protocol used", risk: (v) => v === 0 },
+  HasFavicon: { cat: "Security", desc: "Page has favicon", risk: (v) => v === 0 },
+  Robots: { cat: "Security", desc: "Robots meta tag present", risk: () => false },
+  HasExternalFormSubmit: { cat: "Security", desc: "Form submits to external site", risk: (v) => v === 1 },
+  HasHiddenFields: { cat: "Security", desc: "Contains hidden form fields", risk: (v) => v === 1 },
+  HasPasswordField: { cat: "Security", desc: "Contains password field", risk: () => false },
+  LineOfCode: { cat: "Page Content", desc: "HTML line count", risk: () => false },
+  LargestLineLength: { cat: "Page Content", desc: "Longest HTML line", risk: (v) => v > 2000 },
+  HasTitle: { cat: "Page Content", desc: "Page has a title tag", risk: (v) => v === 0 },
+  DomainTitleMatchScore: { cat: "Page Content", desc: "Domain vs title similarity", risk: (v) => v < 0.1 },
+  URLTitleMatchScore: { cat: "Page Content", desc: "URL vs title similarity", risk: (v) => v < 0.05 },
+  IsResponsive: { cat: "Page Content", desc: "Mobile viewport meta present", risk: (v) => v === 0 },
+  HasDescription: { cat: "Page Content", desc: "Meta description present", risk: (v) => v === 0 },
+  HasCopyrightInfo: { cat: "Page Content", desc: "Copyright notice present", risk: (v) => v === 0 },
+  NoOfImage: { cat: "Page Content", desc: "Image count on page", risk: () => false },
+  NoOfCSS: { cat: "Page Content", desc: "CSS stylesheet count", risk: () => false },
+  NoOfJS: { cat: "Page Content", desc: "JavaScript file count", risk: () => false },
+  NoOfURLRedirect: { cat: "Behavior", desc: "JS window.location calls", risk: (v) => v > 2 },
+  NoOfSelfRedirect: { cat: "Behavior", desc: "Self-referential redirects", risk: () => false },
+  NoOfPopup: { cat: "Behavior", desc: "window.open() popup calls", risk: (v) => v > 0 },
+  NoOfiFrame: { cat: "Behavior", desc: "Embedded iFrame count", risk: (v) => v > 2 },
+  HasSocialNet: { cat: "Behavior", desc: "Social network links present", risk: () => false },
+  HasSubmitButton: { cat: "Behavior", desc: "Submit button detected", risk: () => false },
+  Bank: { cat: "Keywords", desc: "'Bank' keyword in content", risk: () => false },
+  Pay: { cat: "Keywords", desc: "'Pay/Payment' keyword in content", risk: () => false },
+  Crypto: { cat: "Keywords", desc: "Crypto-related keywords", risk: (v) => v === 1 },
+  NoOfSelfRef: { cat: "Links", desc: "Internal self-reference links", risk: () => false },
+  NoOfEmptyRef: { cat: "Links", desc: "Empty href attributes", risk: (v) => v > 5 },
+  NoOfExternalRef: { cat: "Links", desc: "External link count", risk: (v) => v > 30 },
+};
+
+const CATEGORIES = ["URL Structure", "URL Analysis", "Obfuscation", "Char Stats",
+  "Special Chars", "Security", "Page Content", "Behavior", "Keywords", "Links"];
+
+const CAT_COLORS = {
+  "URL Structure": "#6366f1", "URL Analysis": "#8b5cf6", "Obfuscation": "#ef4444",
+  "Char Stats": "#f59e0b", "Special Chars": "#f97316", "Security": "#10b981",
+  "Page Content": "#06b6d4", "Behavior": "#ec4899", "Keywords": "#84cc16",
+  "Links": "#64748b",
+};
+
+// ─── UTILS ────────────────────────────────────────────────────────────────────
+const formatValue = (v) => {
+  if (typeof v === "number") return Number.isInteger(v) ? v : v.toFixed(4);
+  return String(v);
+};
+
+const getRiskFeatures = (features) =>
+  Object.entries(features).filter(([k, v]) => FEATURE_META[k]?.risk(v)).length;
+
+// ─── COMPONENTS ───────────────────────────────────────────────────────────────
+
+function ShieldIcon({ isPhishing }) {
+  return (
+    <div style={{
+      width: 120, height: 120, margin: "0 auto 1.5rem",
+      background: isPhishing
+        ? "radial-gradient(circle, #ff2d2d22, #ff000008)"
+        : "radial-gradient(circle, #00ff8822, #00ff0008)",
+      borderRadius: "50%",
+      display: "flex", alignItems: "center", justifyContent: "center",
+      animation: "pulse 2s ease-in-out infinite",
+    }}>
+      <svg width="64" height="64" viewBox="0 0 24 24" fill="none">
+        <path d="M12 2L3 6v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6L12 2z"
+          fill={isPhishing ? "#ef444466" : "#10b98166"}
+          stroke={isPhishing ? "#ef4444" : "#10b981"}
+          strokeWidth="1.5" />
+        {isPhishing ? (
+          <>
+            <line x1="9" y1="9" x2="15" y2="15" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
+            <line x1="15" y1="9" x2="9" y2="15" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
+          </>
+        ) : (
+          <polyline points="9,12 11,14 15,10" stroke="#10b981" strokeWidth="2"
+            strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        )}
+      </svg>
+    </div>
+  );
+}
+
+function ProgressBar({ value, color, label, animate = true }) {
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    if (animate) setTimeout(() => setWidth(value * 100), 200);
+    else setWidth(value * 100);
+  }, [value, animate]);
+
+  return (
+    <div>
+      {label && (
+        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, fontSize: 13, color: "#94a3b8" }}>
+          <span>{label}</span>
+          <span style={{ color, fontWeight: 700 }}>{(value * 100).toFixed(1)}%</span>
+        </div>
+      )}
+      <div style={{ height: 8, background: "#1e293b", borderRadius: 99, overflow: "hidden" }}>
+        <div style={{
+          height: "100%", width: `${width}%`, borderRadius: 99,
+          background: `linear-gradient(90deg, ${color}88, ${color})`,
+          transition: "width 1s cubic-bezier(0.34, 1.56, 0.64, 1)",
+          boxShadow: `0 0 12px ${color}66`,
+        }} />
+      </div>
+    </div>
+  );
+}
+
+function MiniDonut({ phishingProb, legitProb }) {
+  const r = 38, cx = 48, cy = 48;
+  const circ = 2 * Math.PI * r;
+  const phishDash = phishingProb * circ;
+  const legitDash = legitProb * circ;
+
+  return (
+    <svg width="96" height="96" viewBox="0 0 96 96">
+      <circle cx={cx} cy={cy} r={r} fill="none" stroke="#1e293b" strokeWidth="14" />
+      <circle cx={cx} cy={cy} r={r} fill="none" stroke="#10b981" strokeWidth="14"
+        strokeDasharray={`${legitDash} ${circ - legitDash}`}
+        strokeDashoffset={circ * 0.25}
+        style={{ transition: "stroke-dasharray 1s ease" }} />
+      <circle cx={cx} cy={cy} r={r} fill="none" stroke="#ef4444" strokeWidth="14"
+        strokeDasharray={`${phishDash} ${circ - phishDash}`}
+        strokeDashoffset={circ * 0.25 - legitDash}
+        style={{ transition: "stroke-dasharray 1s ease" }} />
+      <text x={cx} y={cy + 5} textAnchor="middle" fill="white" fontSize="12" fontWeight="700">
+        {(phishingProb * 100).toFixed(0)}%
+      </text>
+      <text x={cx} y={cy + 18} textAnchor="middle" fill="#94a3b8" fontSize="8">PHISH</text>
+    </svg>
+  );
+}
+
+function FeatureCard({ name, value, isRisky }) {
+  const meta = FEATURE_META[name] || { cat: "Other", desc: name, risk: () => false };
+  const color = CAT_COLORS[meta.cat] || "#64748b";
+
+  return (
+    <div style={{
+      background: isRisky ? "#ef444408" : "#0f172a",
+      border: `1px solid ${isRisky ? "#ef444444" : "#1e293b"}`,
+      borderRadius: 10, padding: "12px 14px",
+      transition: "all 0.2s",
+      position: "relative", overflow: "hidden",
+    }}>
+      <div style={{
+        position: "absolute", top: 0, left: 0, width: 3, height: "100%",
+        background: isRisky ? "#ef4444" : color, borderRadius: "3px 0 0 3px",
+      }} />
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+        <div style={{ flex: 1, paddingLeft: 8 }}>
+          <div style={{ fontSize: 11, color: color, fontWeight: 600, marginBottom: 2, textTransform: "uppercase", letterSpacing: "0.05em" }}>
+            {name}
+          </div>
+          <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>{meta.desc}</div>
+          <div style={{
+            display: "inline-block", fontSize: 11, padding: "2px 8px",
+            background: `${color}22`, color, borderRadius: 99, fontWeight: 600,
+          }}>
+            {meta.cat}
+          </div>
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <div style={{
+            fontSize: 16, fontWeight: 800, color: isRisky ? "#ef4444" : "white",
+            fontFamily: "'Courier New', monospace",
+          }}>
+            {formatValue(value)}
+          </div>
+          {isRisky && (
+            <div style={{ fontSize: 10, color: "#ef4444", marginTop: 2 }}>⚠ Suspicious</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StepIndicator({ steps, currentStep }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 24, flexWrap: "wrap" }}>
+      {steps.map((step, i) => (
+        <div key={i} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{
+            display: "flex", alignItems: "center", gap: 8,
+            opacity: i > currentStep ? 0.3 : 1, transition: "opacity 0.5s",
+          }}>
+            <div style={{
+              width: 28, height: 28, borderRadius: "50%",
+              background: i < currentStep ? "#10b981" : i === currentStep ? "#6366f1" : "#1e293b",
+              border: `2px solid ${i < currentStep ? "#10b981" : i === currentStep ? "#6366f1" : "#334155"}`,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              fontSize: 12, fontWeight: 700, color: "white",
+              transition: "all 0.5s",
+              animation: i === currentStep ? "pulse 1.5s ease infinite" : "none",
+            }}>
+              {i < currentStep ? "✓" : i + 1}
+            </div>
+            <span style={{ fontSize: 12, color: i === currentStep ? "#a5b4fc" : "#64748b", fontWeight: i === currentStep ? 600 : 400 }}>
+              {step}
+            </span>
+          </div>
+          {i < steps.length - 1 && (
+            <div style={{ width: 20, height: 1, background: i < currentStep ? "#10b981" : "#1e293b", transition: "all 0.5s" }} />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── MAIN APP ──────────────────────────────────────────────────────────────────
+export default function PhishGuardApp() {
+  const [url, setUrl] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [step, setStep] = useState(-1);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const [activeCategory, setActiveCategory] = useState("All");
+  const resultRef = useRef(null);
+
+  const STEPS = ["Validating URL", "Extracting Features", "Running AI Model", "Generating Report"];
+
+  const handleAnalyze = async () => {
+    if (!url.trim()) return;
+    setLoading(true);
+    setResult(null);
+    setError(null);
+    setStep(0);
+
+    try {
+      await new Promise(r => setTimeout(r, 600));
+      setStep(1);
+      await new Promise(r => setTimeout(r, 500));
+      setStep(2);
+
+      const res = await fetch(`${API_BASE}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: url.trim() }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || "Analysis failed");
+      }
+
+      setStep(3);
+      await new Promise(r => setTimeout(r, 400));
+
+      const data = await res.json();
+      setResult(data);
+
+      setTimeout(() => resultRef.current?.scrollIntoView({ behavior: "smooth" }), 200);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+      setStep(-1);
+    }
+  };
+
+  const riskCount = result ? getRiskFeatures(result.features) : 0;
+  const isPhishing = result?.prediction === "Phishing";
+
+  const filteredFeatures = result
+    ? Object.entries(result.features).filter(([k]) =>
+        activeCategory === "All" || FEATURE_META[k]?.cat === activeCategory
+      )
+    : [];
+
+  return (
+    <div style={{
+      minHeight: "100vh",
+      background: "#020817",
+      fontFamily: "'IBM Plex Mono', 'Fira Code', monospace",
+      color: "white",
+    }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+        @keyframes fadeUp { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
+        @keyframes scanline { 0%{transform:translateY(-100%)} 100%{transform:translateY(100vh)} }
+        @keyframes glow { 0%,100%{box-shadow:0 0 20px #6366f133} 50%{box-shadow:0 0 40px #6366f166} }
+        * { box-sizing: border-box; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+        button:hover { filter: brightness(1.1); }
+      `}</style>
+
+      {/* Header */}
+      <header style={{
+        borderBottom: "1px solid #1e293b",
+        padding: "16px 24px",
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        background: "#0a1020cc", backdropFilter: "blur(12px)",
+        position: "sticky", top: 0, zIndex: 100,
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{
+            width: 36, height: 36, background: "linear-gradient(135deg, #6366f1, #8b5cf6)",
+            borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center",
+            fontSize: 18,
+          }}>🛡</div>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: "0.05em", color: "#a5b4fc" }}>
+              PhishGuard <span style={{ color: "#6366f1" }}>AI</span>
+            </div>
+            <div style={{ fontSize: 10, color: "#475569", letterSpacing: "0.1em" }}>
+              PHISHING URL DETECTOR
+            </div>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          {["Free Tool", "54 Features", "AI Powered"].map(tag => (
+            <span key={tag} style={{
+              fontSize: 10, padding: "3px 10px", borderRadius: 99,
+              background: "#1e293b", color: "#94a3b8", border: "1px solid #334155",
+            }}>{tag}</span>
+          ))}
+        </div>
+      </header>
+
+      <main style={{ maxWidth: 1100, margin: "0 auto", padding: "40px 24px" }}>
+
+        {/* Hero */}
+        <div style={{ textAlign: "center", marginBottom: 48, animation: "fadeUp 0.6s ease" }}>
+          <div style={{
+            display: "inline-block", fontSize: 11, padding: "4px 16px", borderRadius: 99,
+            background: "#6366f115", color: "#818cf8", border: "1px solid #6366f133",
+            marginBottom: 20, letterSpacing: "0.15em",
+          }}>
+            ◆ REAL-TIME PHISHING DETECTION
+          </div>
+          <h1 style={{
+            fontSize: "clamp(2rem, 5vw, 3.5rem)", fontWeight: 700,
+            fontFamily: "'Space Grotesk', sans-serif",
+            lineHeight: 1.1, marginBottom: 16,
+            background: "linear-gradient(135deg, #fff 40%, #6366f1)",
+            WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent",
+          }}>
+            Is This URL Safe?
+          </h1>
+          <p style={{ color: "#64748b", fontSize: 15, maxWidth: 500, margin: "0 auto" }}>
+            Our AI analyzes 54 features of any URL to detect phishing attempts in real-time.
+          </p>
+        </div>
+
+        {/* Input */}
+        <div style={{
+          background: "#0f172a", border: "1px solid #1e293b",
+          borderRadius: 16, padding: 24, marginBottom: 32,
+          animation: "fadeUp 0.8s ease",
+          boxShadow: "0 0 40px #6366f108",
+        }}>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ flex: 1, position: "relative", minWidth: 280 }}>
+              <span style={{
+                position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)",
+                color: "#475569", fontSize: 14,
+              }}>🔗</span>
+              <input
+                value={url}
+                onChange={e => setUrl(e.target.value)}
+                onKeyDown={e => e.key === "Enter" && !loading && handleAnalyze()}
+                placeholder="Enter URL to analyze (e.g. https://example.com)"
+                style={{
+                  width: "100%", padding: "14px 16px 14px 42px",
+                  background: "#020817", border: "1px solid #334155",
+                  borderRadius: 10, color: "white", fontSize: 14,
+                  outline: "none", fontFamily: "inherit",
+                  transition: "border-color 0.2s",
+                }}
+                onFocus={e => e.target.style.borderColor = "#6366f1"}
+                onBlur={e => e.target.style.borderColor = "#334155"}
+              />
+            </div>
+            <button
+              onClick={handleAnalyze}
+              disabled={loading || !url.trim()}
+              style={{
+                padding: "14px 28px",
+                background: loading ? "#1e293b" : "linear-gradient(135deg, #6366f1, #8b5cf6)",
+                border: "none", borderRadius: 10, color: "white",
+                fontSize: 14, fontWeight: 700, cursor: loading ? "not-allowed" : "pointer",
+                fontFamily: "inherit", letterSpacing: "0.05em",
+                transition: "all 0.2s", whiteSpace: "nowrap",
+                animation: !loading && url.trim() ? "glow 2s ease infinite" : "none",
+              }}
+            >
+              {loading ? "⟳ Analyzing..." : "⚡ Analyze URL"}
+            </button>
+          </div>
+
+          {/* Step indicator */}
+          {loading && (
+            <div style={{ marginTop: 20 }}>
+              <StepIndicator steps={STEPS} currentStep={step} />
+            </div>
+          )}
+        </div>
+
+        {/* Error */}
+        {error && (
+          <div style={{
+            background: "#ef444410", border: "1px solid #ef444444",
+            borderRadius: 12, padding: 16, marginBottom: 24, color: "#fca5a5",
+            fontSize: 14,
+          }}>
+            ⚠ {error}
+            {error.includes("Model not loaded") && (
+              <div style={{ marginTop: 8, fontSize: 12, color: "#94a3b8" }}>
+                → Run <code style={{ background: "#0f172a", padding: "1px 6px", borderRadius: 4 }}>python train_model.py</code> to generate the model file first.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Result */}
+        {result && (
+          <div ref={resultRef} style={{ animation: "fadeUp 0.5s ease" }}>
+
+            {/* Main verdict */}
+            <div style={{
+              background: isPhishing ? "#ef444408" : "#10b98108",
+              border: `1px solid ${isPhishing ? "#ef444433" : "#10b98133"}`,
+              borderRadius: 20, padding: "32px 24px",
+              marginBottom: 24, textAlign: "center",
+            }}>
+              <ShieldIcon isPhishing={isPhishing} />
+
+              <div style={{
+                fontSize: "clamp(2rem, 5vw, 3rem)", fontWeight: 800,
+                color: isPhishing ? "#ef4444" : "#10b981",
+                fontFamily: "'Space Grotesk', sans-serif",
+                marginBottom: 8,
+              }}>
+                {isPhishing ? "⚠ PHISHING DETECTED" : "✅ LEGITIMATE URL"}
+              </div>
+
+              <div style={{ color: "#64748b", fontSize: 13, marginBottom: 24, wordBreak: "break-all" }}>
+                Analyzed: <span style={{ color: "#94a3b8" }}>{result.url}</span>
+              </div>
+
+              <div style={{ display: "flex", gap: 20, justifyContent: "center", flexWrap: "wrap", marginBottom: 24 }}>
+                {[
+                  { label: "Confidence", value: `${(result.confidence * 100).toFixed(1)}%`, color: isPhishing ? "#ef4444" : "#10b981" },
+                  { label: "Features Analyzed", value: result.feature_count, color: "#6366f1" },
+                  { label: "Risk Signals", value: riskCount, color: riskCount > 5 ? "#ef4444" : "#f59e0b" },
+                  { label: "Scan Time", value: `${result.processing_time_ms}ms`, color: "#06b6d4" },
+                ].map(stat => (
+                  <div key={stat.label} style={{
+                    background: "#0f172a", border: "1px solid #1e293b",
+                    borderRadius: 12, padding: "16px 24px", minWidth: 120,
+                  }}>
+                    <div style={{ fontSize: 22, fontWeight: 800, color: stat.color }}>{stat.value}</div>
+                    <div style={{ fontSize: 11, color: "#64748b", marginTop: 4 }}>{stat.label}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Probability bars */}
+              <div style={{ maxWidth: 480, margin: "0 auto", display: "flex", flexDirection: "column", gap: 12 }}>
+                <ProgressBar value={result.probabilities.Legitimate} color="#10b981" label="Legitimate Probability" />
+                <ProgressBar value={result.probabilities.Phishing} color="#ef4444" label="Phishing Probability" />
+              </div>
+            </div>
+
+            {/* Charts row */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16, marginBottom: 24 }}>
+
+              {/* Donut */}
+              <div style={{ background: "#0f172a", border: "1px solid #1e293b", borderRadius: 16, padding: 24 }}>
+                <div style={{ fontSize: 12, color: "#64748b", marginBottom: 16, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.1em" }}>
+                  Risk Distribution
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
+                  <MiniDonut phishingProb={result.probabilities.Phishing} legitProb={result.probabilities.Legitimate} />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {[
+                      { label: "Legitimate", color: "#10b981", val: result.probabilities.Legitimate },
+                      { label: "Phishing", color: "#ef4444", val: result.probabilities.Phishing },
+                    ].map(item => (
+                      <div key={item.label} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <div style={{ width: 10, height: 10, borderRadius: 2, background: item.color }} />
+                        <span style={{ fontSize: 12, color: "#94a3b8" }}>{item.label}</span>
+                        <span style={{ fontSize: 12, color: item.color, fontWeight: 700, marginLeft: "auto" }}>
+                          {(item.val * 100).toFixed(1)}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Category risk chart */}
+              <div style={{ background: "#0f172a", border: "1px solid #1e293b", borderRadius: 16, padding: 24 }}>
+                <div style={{ fontSize: 12, color: "#64748b", marginBottom: 16, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.1em" }}>
+                  Risk by Category
+                </div>
+                {CATEGORIES.slice(0, 6).map(cat => {
+                  const catFeatures = Object.entries(result.features).filter(([k]) => FEATURE_META[k]?.cat === cat);
+                  const catRisk = catFeatures.filter(([k, v]) => FEATURE_META[k]?.risk(v)).length;
+                  const ratio = catFeatures.length > 0 ? catRisk / catFeatures.length : 0;
+                  return (
+                    <div key={cat} style={{ marginBottom: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                        <span style={{ fontSize: 11, color: "#64748b" }}>{cat}</span>
+                        <span style={{ fontSize: 11, color: CAT_COLORS[cat] }}>{catRisk}/{catFeatures.length}</span>
+                      </div>
+                      <div style={{ height: 5, background: "#1e293b", borderRadius: 99, overflow: "hidden" }}>
+                        <div style={{
+                          height: "100%", width: `${ratio * 100}%`,
+                          background: ratio > 0.5 ? "#ef4444" : ratio > 0.2 ? "#f59e0b" : "#10b981",
+                          borderRadius: 99, transition: "width 1s ease",
+                        }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* URL quick stats */}
+              <div style={{ background: "#0f172a", border: "1px solid #1e293b", borderRadius: 16, padding: 24 }}>
+                <div style={{ fontSize: 12, color: "#64748b", marginBottom: 16, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.1em" }}>
+                  Quick Analysis
+                </div>
+                {[
+                  { label: "Protocol", value: result.features.IsHTTPS ? "HTTPS ✓" : "HTTP ✗", ok: result.features.IsHTTPS === 1 },
+                  { label: "IP Address", value: result.features.IsDomainIP ? "Yes ✗" : "No ✓", ok: result.features.IsDomainIP === 0 },
+                  { label: "Obfuscation", value: result.features.HasObfuscation ? "Found ✗" : "None ✓", ok: result.features.HasObfuscation === 0 },
+                  { label: "Subdomains", value: result.features.NoOfSubDomain, ok: result.features.NoOfSubDomain <= 2 },
+                  { label: "Ext. Forms", value: result.features.HasExternalFormSubmit ? "Yes ✗" : "No ✓", ok: result.features.HasExternalFormSubmit === 0 },
+                  { label: "Popups", value: result.features.NoOfPopup === 0 ? "None ✓" : `${result.features.NoOfPopup} ✗`, ok: result.features.NoOfPopup === 0 },
+                ].map(item => (
+                  <div key={item.label} style={{
+                    display: "flex", justifyContent: "space-between",
+                    padding: "8px 0", borderBottom: "1px solid #1e293b",
+                  }}>
+                    <span style={{ fontSize: 12, color: "#64748b" }}>{item.label}</span>
+                    <span style={{ fontSize: 12, color: item.ok ? "#10b981" : "#ef4444", fontWeight: 600 }}>
+                      {String(item.value)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Feature grid */}
+            <div style={{ background: "#0f172a", border: "1px solid #1e293b", borderRadius: 16, padding: 24 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, flexWrap: "wrap", gap: 12 }}>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: "white" }}>
+                    All Extracted Features
+                  </div>
+                  <div style={{ fontSize: 12, color: "#64748b" }}>
+                    {result.feature_count} features · {riskCount} suspicious signals
+                  </div>
+                </div>
+
+                {/* Category filter */}
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {["All", ...CATEGORIES].map(cat => (
+                    <button key={cat} onClick={() => setActiveCategory(cat)} style={{
+                      padding: "5px 12px", borderRadius: 99, fontSize: 11,
+                      border: `1px solid ${activeCategory === cat ? CAT_COLORS[cat] || "#6366f1" : "#334155"}`,
+                      background: activeCategory === cat ? `${CAT_COLORS[cat] || "#6366f1"}22` : "transparent",
+                      color: activeCategory === cat ? CAT_COLORS[cat] || "#a5b4fc" : "#64748b",
+                      cursor: "pointer", fontFamily: "inherit", transition: "all 0.2s",
+                    }}>
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+                gap: 10,
+                maxHeight: 600, overflowY: "auto",
+              }}>
+                {filteredFeatures.map(([k, v]) => (
+                  <FeatureCard key={k} name={k} value={v} isRisky={FEATURE_META[k]?.risk(v)} />
+                ))}
+              </div>
+            </div>
+
+            {/* Warning banner */}
+            {isPhishing && (
+              <div style={{
+                background: "#ef444410", border: "1px solid #ef444433",
+                borderRadius: 12, padding: 20, marginTop: 16,
+                display: "flex", alignItems: "center", gap: 12,
+              }}>
+                <span style={{ fontSize: 24 }}>🚨</span>
+                <div>
+                  <div style={{ color: "#ef4444", fontWeight: 700, marginBottom: 4 }}>Warning: Do Not Visit This URL</div>
+                  <div style={{ color: "#94a3b8", fontSize: 13 }}>
+                    This URL exhibits {riskCount} suspicious characteristics consistent with phishing attacks.
+                    Do not enter any personal information or credentials on this site.
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* How it works */}
+        {!result && !loading && (
+          <div style={{ marginTop: 48, animation: "fadeUp 1s ease" }}>
+            <div style={{ textAlign: "center", marginBottom: 32 }}>
+              <div style={{ fontSize: 12, color: "#64748b", letterSpacing: "0.1em", marginBottom: 8 }}>HOW IT WORKS</div>
+              <h2 style={{ fontSize: 24, fontWeight: 700, fontFamily: "'Space Grotesk', sans-serif", color: "white" }}>
+                54-Feature Deep Analysis
+              </h2>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+              {[
+                { icon: "🔗", title: "URL Structure", desc: "Analyzes length, subdomains, TLD legitimacy, and IP usage" },
+                { icon: "🔍", title: "Obfuscation Detection", desc: "Finds encoded characters and deceptive URL patterns" },
+                { icon: "🌐", title: "Page Content", desc: "Scans HTML for hidden fields, iframes, and suspicious forms" },
+                { icon: "🤖", title: "AI Classification", desc: "Logistic Regression model trained on 188K+ real URLs" },
+              ].map((item, i) => (
+                <div key={i} style={{
+                  background: "#0f172a", border: "1px solid #1e293b",
+                  borderRadius: 14, padding: 24, textAlign: "center",
+                  transition: "border-color 0.2s",
+                }}>
+                  <div style={{ fontSize: 32, marginBottom: 12 }}>{item.icon}</div>
+                  <div style={{ fontWeight: 700, marginBottom: 8, color: "white" }}>{item.title}</div>
+                  <div style={{ fontSize: 13, color: "#64748b", lineHeight: 1.6 }}>{item.desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer style={{
+        borderTop: "1px solid #1e293b", padding: "24px",
+        textAlign: "center", color: "#334155", fontSize: 12, marginTop: 60,
+      }}>
+        <strong style={{ color: "#475569" }}>PhishGuard AI</strong> — Feature-Based Phishing Detection System ·
+        Built with React + FastAPI · 54 ML Features · Trained on PhiUSIIL Dataset
+      </footer>
+    </div>
+  );
+}
